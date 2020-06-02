@@ -22,12 +22,8 @@ class StorageError(Exception):
 
     @staticmethod
     def handle(req, resp, ex, params):
-        description = ("Sorry, couldn't write your thing to the "
-                       'database. It worked on my box.')
-
-        raise falcon.HTTPError(falcon.HTTP_725,
-                               title='Database Error',
-                               description=description)
+        # TODO: Log the error, clean up, etc. before raising
+        raise falcon.HTTPInternalServerError()
 
 
 class SinkAdapter:
@@ -42,7 +38,7 @@ class SinkAdapter:
         params = {'q': req.get_param('q', True)}
         result = requests.get(url, params=params)
 
-        resp.status = str(result.status_code) + ' ' + result.reason
+        resp.status = falcon.code_to_http_status(result.status_code)
         resp.content_type = result.headers['content-type']
         resp.body = result.text
 
@@ -114,17 +110,18 @@ class JSONTranslator:
             req.context.doc = json.loads(body.decode('utf-8'))
 
         except (ValueError, UnicodeDecodeError):
-            raise falcon.HTTPError(falcon.HTTP_753,
-                                   title='Malformed JSON',
-                                   description='Could not decode the request body. The '
-                                   'JSON was incorrect or not encoded as '
-                                   'UTF-8.')
+            description = ('Could not decode the request body. The '
+                           'JSON was incorrect or not encoded as '
+                           'UTF-8.')
+
+            raise falcon.HTTPBadRequest(title='Malformed JSON',
+                                        description=description)
 
     def process_response(self, req, resp, resource, req_succeeded):
-        if not hasattr(req.context, 'result'):
+        if not hasattr(resp.context, 'result'):
             return
 
-        resp.body = json.dumps(req.context.result)
+        resp.body = json.dumps(resp.context.result)
 
 
 def max_body(limit):
@@ -165,11 +162,11 @@ class ThingsResource:
                 description=description,
                 retry_after=30)
 
-        # An alternative way of doing DRY serialization would be to
-        # create a custom class that inherits from falcon.Request. This
-        # class could, for example, have an additional 'doc' property
-        # that would serialize to JSON under the covers.
-        req.context.result = result
+        # NOTE: Normally you would use resp.media for this sort of thing;
+        # this example serves only to demonstrate how the context can be
+        # used to pass arbitrary values between middleware components,
+        # hooks, and resources.
+        resp.context.result = result
 
         resp.set_header('Powered-By', 'Falcon')
         resp.status = falcon.HTTP_200
@@ -200,7 +197,7 @@ db = StorageEngine()
 things = ThingsResource(db)
 app.add_route('/{user_id}/things', things)
 
-# If a responder ever raised an instance of StorageError, pass control to
+# If a responder ever raises an instance of StorageError, pass control to
 # the given handler.
 app.add_error_handler(StorageError, StorageError.handle)
 
